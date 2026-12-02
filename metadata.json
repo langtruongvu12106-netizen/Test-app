@@ -1,0 +1,6 @@
+{
+  "name": "ScreenTrans",
+  "description": "Ứng dụng dịch màn hình tức thì trên Android 15 sử dụng MediaProjection, ML Kit OCR và dịch ngoại tuyến với overlay khớp vị trí chữ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

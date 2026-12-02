@@ -1,0 +1,45 @@
+<resources>
+    <string name="app_name">ScreenTrans</string>
+    <string name="notification_channel_capture_name">Dịch màn hình (MediaProjection)</string>
+    <string name="notification_channel_capture_desc">Hiển thị khi ứng dụng đang chụp và dịch nội dung trên màn hình.</string>
+    <string name="notification_capture_title">ScreenTrans đang hoạt động</string>
+    <string name="notification_capture_text_once">Đang chụp một khung hình để dịch sang Tiếng Việt…</string>
+    <string name="notification_capture_text_continuous">Đang dịch liên tục (chế độ tiết kiệm pin)</string>
+    <string name="notification_action_stop">Dừng</string>
+    <string name="notification_action_clear">Ẩn bản dịch</string>
+
+    <string name="nav_home">Trang chủ</string>
+    <string name="nav_languages">Ngôn ngữ</string>
+    <string name="nav_settings">Cài đặt</string>
+    <string name="nav_guide">Hướng dẫn</string>
+
+    <string name="hero_badge">ANDROID 15 • ON-DEVICE ML KIT</string>
+    <string name="hero_title">Dịch mọi văn bản trên màn hình trong nháy mắt</string>
+    <string name="hero_subtitle">Chạm nút nổi để quét toàn màn hình hoặc khoanh vùng, giữ nguyên bố cục và cỡ chữ gốc.</string>
+    <string name="btn_enable_bubble">Bật nút nổi dịch màn hình</string>
+    <string name="btn_disable_bubble">Tắt nút nổi</string>
+    <string name="btn_grant_overlay">Cấp quyền hiển thị trên ứng dụng khác</string>
+    <string name="btn_grant_notif">Cấp quyền thông báo</string>
+    <string name="btn_test_capture">Thử chụp &amp; dịch ngay</string>
+    <string name="btn_clear_overlay">Xóa lớp dịch đang hiển thị</string>
+
+    <string name="perm_section_title">Trạng thái quyền Android 15</string>
+    <string name="perm_overlay_title">Hiển thị trên ứng dụng khác (Overlay)</string>
+    <string name="perm_overlay_desc">Cần thiết cho nút nổi và khung bản dịch chồng lên chữ gốc.</string>
+    <string name="perm_notif_title">Thông báo Foreground Service</string>
+    <string name="perm_notif_desc">Bắt buộc trên Android 13–15 khi chạy dịch vụ MediaProjection.</string>
+    <string name="perm_projection_title">Quyền chụp màn hình (MediaProjection)</string>
+    <string name="perm_projection_desc">Hệ thống Android 15 sẽ hỏi xác nhận cho từng phiên chụp để bảo vệ riêng tư.</string>
+
+    <string name="mode_section_title">Chế độ dịch từ nút nổi</string>
+    <string name="mode_once_title">Dịch một lần</string>
+    <string name="mode_once_desc">Chạm nút nổi để chụp 1 khung hình, dịch và giải phóng MediaProjection ngay.</string>
+    <string name="mode_region_title">Chọn vùng</string>
+    <string name="mode_region_desc">Kéo khung chọn vùng chữ cụ thể để dịch nhanh và gọn hơn.</string>
+    <string name="mode_continuous_title">Dịch liên tục</string>
+    <string name="mode_continuous_desc">Tự động quét theo chu kỳ khi nội dung thay đổi, tiết kiệm pin.</string>
+
+    <string name="status_granted">Đã cấp</string>
+    <string name="status_missing">Chưa cấp</string>
+    <string name="status_per_session">Hỏi mỗi phiên</string>
+</resources>
