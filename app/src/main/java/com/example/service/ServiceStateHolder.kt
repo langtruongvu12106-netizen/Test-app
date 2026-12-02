@@ -24,6 +24,15 @@ class ServiceStateHolder {
         _snapshot.update { it.copy(isBubbleRunning = running) }
     }
 
+    fun setPaused(paused: Boolean) {
+        _snapshot.update {
+            it.copy(
+                isPaused = paused,
+                state = if (paused) TranslationSessionState.PAUSED else TranslationSessionState.IDLE
+            )
+        }
+    }
+
     fun setHasActiveProjection(active: Boolean) {
         _snapshot.update { it.copy(hasActiveProjection = active) }
     }
@@ -32,6 +41,7 @@ class ServiceStateHolder {
         _snapshot.update {
             it.copy(
                 state = state,
+                isPaused = state == TranslationSessionState.PAUSED,
                 errorMessage = errorMessage
             )
         }
@@ -51,6 +61,7 @@ class ServiceStateHolder {
         _snapshot.update {
             it.copy(
                 state = if (blocks.isEmpty()) TranslationSessionState.IDLE else TranslationSessionState.SHOWING_OVERLAY,
+                isPaused = false,
                 lastLatencyMs = latencyMs,
                 blockCount = blocks.size,
                 detectedSourceLang = detectedSourceLang,

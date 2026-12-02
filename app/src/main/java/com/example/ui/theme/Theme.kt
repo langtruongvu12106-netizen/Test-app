@@ -13,80 +13,101 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.data.model.OverlayFontOption
+import com.example.data.model.ThemeMode
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Cyan400,
-    onPrimary = Slate950,
-    primaryContainer = Cyan900,
-    onPrimaryContainer = Cyan100,
-    secondary = Emerald400,
-    onSecondary = Slate950,
-    secondaryContainer = Emerald900,
-    onSecondaryContainer = Emerald100,
-    tertiary = Amber400,
-    onTertiary = Slate950,
-    background = Slate950,
-    onBackground = Slate50,
-    surface = Slate900,
-    onSurface = Slate50,
-    surfaceVariant = Slate800,
-    onSurfaceVariant = Slate200,
-    outline = Slate700,
-    error = Rose400,
-    onError = Slate950,
-    errorContainer = Rose900,
-    onErrorContainer = Rose100
+private val FallbackDarkColorScheme = darkColorScheme(
+    primary = GoogleBlueDark,
+    onPrimary = Color(0xFF062E6F),
+    primaryContainer = GoogleBlueDarkContainer,
+    onPrimaryContainer = GoogleBlueContainer,
+    secondary = GoogleTealDark,
+    onSecondary = Color(0xFF003731),
+    secondaryContainer = GoogleTealDarkContainer,
+    onSecondaryContainer = GoogleTealContainer,
+    tertiary = GoogleAmber,
+    onTertiary = Color.Black,
+    background = GoogleDarkBg,
+    onBackground = GoogleDarkOnSurface,
+    surface = GoogleDarkSurface,
+    onSurface = GoogleDarkOnSurface,
+    surfaceVariant = GoogleDarkSurfaceVariant,
+    onSurfaceVariant = GoogleDarkOnSurfaceVariant,
+    outline = GoogleDarkOutline,
+    error = GoogleRedDark,
+    onError = Color(0xFF601410)
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Cyan700,
+private val FallbackLightColorScheme = lightColorScheme(
+    primary = GoogleBlue,
     onPrimary = Color.White,
-    primaryContainer = Cyan100,
-    onPrimaryContainer = Cyan900,
-    secondary = Emerald600,
+    primaryContainer = GoogleBlueContainer,
+    onPrimaryContainer = Color(0xFF041E49),
+    secondary = GoogleTeal,
     onSecondary = Color.White,
-    secondaryContainer = Emerald100,
-    onSecondaryContainer = Emerald900,
-    tertiary = Amber900,
-    onTertiary = Color.White,
-    background = Slate50,
-    onBackground = Slate900,
-    surface = Color.White,
-    onSurface = Slate900,
-    surfaceVariant = Slate100,
-    onSurfaceVariant = Slate700,
-    outline = Color(0xFFCBD5E1),
-    error = Rose600,
-    onError = Color.White,
-    errorContainer = Rose100,
-    onErrorContainer = Rose900
+    secondaryContainer = GoogleTealContainer,
+    onSecondaryContainer = Color(0xFF00201C),
+    tertiary = GoogleAmber,
+    onTertiary = Color.Black,
+    background = GoogleLightBg,
+    onBackground = GoogleLightOnSurface,
+    surface = GoogleLightSurface,
+    onSurface = GoogleLightOnSurface,
+    surfaceVariant = GoogleLightSurfaceVariant,
+    onSurfaceVariant = GoogleLightOnSurfaceVariant,
+    outline = GoogleLightOutline,
+    error = GoogleRed,
+    onError = Color.White
 )
 
 val AppShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(20.dp),
     large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
 fun ScreenTransTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    dynamicColor: Boolean = true,
+    amoledBlack: Boolean = false,
+    fontOption: OverlayFontOption = OverlayFontOption.GOOGLE_SANS,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+
+    val baseScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
+        useDark -> FallbackDarkColorScheme
+        else -> FallbackLightColorScheme
+    }
+
+    val finalScheme = if (useDark && amoledBlack) {
+        baseScheme.copy(
+            background = Color.Black,
+            surface = Color.Black,
+            surfaceContainerLowest = Color.Black,
+            surfaceContainerLow = Color(0xFF08080A),
+            surfaceContainer = Color(0xFF0E0F12),
+            surfaceContainerHigh = Color(0xFF14161A),
+            surfaceVariant = Color(0xFF181A1F)
+        )
+    } else {
+        baseScheme
     }
 
     MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AppTypography,
+        colorScheme = finalScheme,
+        typography = buildAppTypography(fontOption),
         shapes = AppShapes,
         content = content
     )

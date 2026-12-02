@@ -27,9 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.example.ui.i18n.LocalAppStrings
 
 @Composable
 fun GuideScreen(modifier: Modifier = Modifier) {
+    val strings = LocalAppStrings.current
+    val isEn = strings.isEnglish
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -43,7 +47,7 @@ fun GuideScreen(modifier: Modifier = Modifier) {
         ) {
             item {
                 Text(
-                    text = "Kiến trúc Android 15 & Xử lý tình huống",
+                    text = strings.guideHeader,
                     style = MaterialTheme.typography.headlineSmall,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
@@ -52,32 +56,64 @@ fun GuideScreen(modifier: Modifier = Modifier) {
             item {
                 GuideTopicCard(
                     icon = Icons.Filled.Architecture,
-                    title = "1. Quy trình chụp MediaProjection trên Android 15",
-                    body = "Mỗi lần bắt đầu phiên chụp mới, Android 15 yêu cầu hộp thoại cấp quyền MediaProjection. Service chỉ gọi startForeground với loại mediaProjection sau khi người dùng đồng ý, chụp vào ImageReader trên RAM, chạy OCR + dịch song song dưới 2 giây rồi gọi bitmap.recycle() và giải phóng token ở chế độ 1 lần."
+                    title = if (isEn) {
+                        "1. Android 15 MediaProjection & FGS Flow"
+                    } else {
+                        "1. Quy trình chụp MediaProjection trên Android 15"
+                    },
+                    body = if (isEn) {
+                        "Each capture session prompts the Android 15 MediaProjection consent dialog via a translucent trampoline activity. Only after RESULT_OK does ScreenTranslateService enter startForeground(FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION), capture into an in-memory ImageReader, run on-device ML Kit OCR + translation under 2 seconds, recycle the Bitmap immediately, and release projection."
+                    } else {
+                        "Mỗi phiên chụp đều xin xác nhận MediaProjection qua trampoline activity trong suốt. Chỉ sau khi nhận RESULT_OK, ScreenTranslateService mới gọi startForeground(FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION), chụp vào ImageReader trên RAM, chạy OCR + dịch song song dưới 2 giây rồi hủy Bitmap ngay lập tức."
+                    }
                 )
             }
 
             item {
                 GuideTopicCard(
                     icon = Icons.Filled.RotateRight,
-                    title = "2. Chữ nghiêng / xoay góc (Skewed Text)",
-                    body = "Khi đọc truyện tranh, biển hiệu hoặc ảnh chụp xiên góc, ML Kit trả về 4 đỉnh cornerPoints. ScreenTrans tính góc nghiêng atan2(dy, dx) để xoay Canvas khung dịch trùng góc chữ gốc và tự co kích thước chữ bằng StaticLayout để không tràn khung."
+                    title = if (isEn) {
+                        "2. Tilted or Skewed Text"
+                    } else {
+                        "2. Chữ nghiêng / xoay góc (Skewed Text)"
+                    },
+                    body = if (isEn) {
+                        "ML Kit returns 4 cornerPoints per text block. ScreenTrans computes the angle atan2(dy, dx), rotates the overlay Canvas around the block center, and shrinks StaticLayout font size automatically so Vietnamese text fits cleanly without clipping."
+                    } else {
+                        "ML Kit trả về 4 đỉnh cornerPoints cho mỗi khối chữ. ScreenTrans tính góc atan2(dy, dx) để xoay Canvas khung dịch trùng góc nghiêng gốc và tự co cỡ chữ bằng StaticLayout để không tràn khung."
+                    }
                 )
             }
 
             item {
                 GuideTopicCard(
                     icon = Icons.Filled.Contrast,
-                    title = "3. Nền phức tạp nhiều màu sắc",
-                    body = "Nếu chỉ vẽ chữ trần trên ảnh nền rối, bản dịch sẽ rất khó đọc. Ứng dụng lấy mẫu độ sáng 9 điểm quanh boundingBox để tự chọn nền tối/sáng có độ tương phản cao, kết hợp thanh điều chỉnh độ mờ Overlay trong phần Cài đặt."
+                    title = if (isEn) {
+                        "3. Busy / Colorful Backgrounds"
+                    } else {
+                        "3. Nền phức tạp nhiều màu sắc"
+                    },
+                    body = if (isEn) {
+                        "Drawing raw text over busy images hurts legibility. ScreenTrans samples luminance across 9 points around each boundingBox to pick a high-contrast dark or light card, combined with customizable opacity and color presets in Settings."
+                    } else {
+                        "Vẽ chữ trực tiếp lên ảnh nền rối sẽ khó đọc. ScreenTrans lấy mẫu độ sáng 9 điểm quanh boundingBox để chọn nền tối/sáng tương phản cao, kết hợp độ mờ và bảng màu tùy chỉnh trong Cài đặt."
+                    }
                 )
             }
 
             item {
                 GuideTopicCard(
                     icon = Icons.Filled.Lock,
-                    title = "4. Ứng dụng chặn chụp màn hình (FLAG_SECURE)",
-                    body = "Các ứng dụng ngân hàng, ví điện tử hoặc phim bản quyền gắn cờ WindowManager.LayoutParams.FLAG_SECURE khiến MediaProjection nhận về khung hình đen hoàn toàn. ScreenTrans tự phát hiện khung hình đen toàn phần và thông báo rõ thay vì hiển thị kết quả rỗng."
+                    title = if (isEn) {
+                        "4. Screenshot-Blocked Apps (FLAG_SECURE)"
+                    } else {
+                        "4. Ứng dụng chặn chụp màn hình (FLAG_SECURE)"
+                    },
+                    body = if (isEn) {
+                        "Banking, password managers, or DRM media apps set WindowManager.LayoutParams.FLAG_SECURE, causing MediaProjection to receive an all-black frame. ScreenTrans detects all-black frames and displays a clear notice instead of empty overlays."
+                    } else {
+                        "Các app ngân hàng, ví hoặc phim DRM bật FLAG_SECURE khiến MediaProjection nhận khung hình đen hoàn toàn. ScreenTrans tự phát hiện khung đen và thông báo rõ thay vì hiển thị overlay rỗng."
+                    }
                 )
             }
         }
@@ -91,7 +127,7 @@ private fun GuideTopicCard(
     body: String
 ) {
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth()
@@ -109,10 +145,7 @@ private fun GuideTopicCard(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Text(text = title, style = MaterialTheme.typography.titleMedium)
             }
             Text(
                 text = body,

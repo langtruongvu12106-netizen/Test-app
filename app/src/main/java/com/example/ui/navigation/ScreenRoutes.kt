@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 object HomeRoute
 
 @Serializable
-object LanguagesRoute
+object HistoryRoute
 
 @Serializable
 object SettingsRoute

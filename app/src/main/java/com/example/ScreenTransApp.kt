@@ -4,21 +4,14 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
-import com.example.data.settings.SettingsRepository
-import com.example.data.translate.GoogleTranslateFallbackClient
-import com.example.data.translate.MlKitModelManager
-import com.example.data.translate.OcrAndTranslationPipeline
-import com.example.service.ServiceStateHolder
+import dagger.hilt.android.HiltAndroidApp
 
+@HiltAndroidApp
 class ScreenTransApp : Application() {
-
-    lateinit var container: AppContainer
-        private set
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
-        container = AppContainer(this)
     }
 
     private fun createNotificationChannels() {
@@ -39,12 +32,4 @@ class ScreenTransApp : Application() {
     companion object {
         const val CHANNEL_CAPTURE_SERVICE = "screentrans_capture_channel"
     }
-}
-
-class AppContainer(application: Application) {
-    val settingsRepository = SettingsRepository(application)
-    val googleFallbackClient = GoogleTranslateFallbackClient()
-    val mlKitModelManager = MlKitModelManager()
-    val ocrAndTranslationPipeline = OcrAndTranslationPipeline(googleFallbackClient)
-    val serviceStateHolder = ServiceStateHolder()
 }

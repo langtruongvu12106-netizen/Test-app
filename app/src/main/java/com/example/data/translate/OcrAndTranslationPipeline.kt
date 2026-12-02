@@ -5,8 +5,10 @@ import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.SystemClock
+import com.example.data.log.ErrorLogRepository
 import com.example.data.model.AppSettings
 import com.example.data.model.OcrScript
+import com.example.data.model.OverlayColorPreset
 import com.example.data.model.SupportedLanguages
 import com.example.data.model.TranslatedBlock
 import com.example.data.model.TranslationEngineMode
@@ -33,9 +35,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 data class PipelineResult(
@@ -46,7 +48,8 @@ data class PipelineResult(
 )
 
 class OcrAndTranslationPipeline(
-    private val googleFallback: GoogleTranslateFallbackClient
+    private val googleFallback: GoogleTranslateFallbackClient,
+    private val errorLog: ErrorLogRepository
 ) {
     private val recognizers = ConcurrentHashMap<OcrScript, TextRecognizer>()
     private val translators = ConcurrentHashMap<String, Translator>()
@@ -80,14 +83,14 @@ class OcrAndTranslationPipeline(
     suspend fun processBitmap(
         rawBitmap: Bitmap,
         cropRectInScreenCoords: Rect?,
-        settings: AppSettings
+        settings: AppSettings,
+        isDarkTheme: Boolean
     ): PipelineResult = withContext(Dispatchers.Default) {
         val startMs = SystemClock.elapsedRealtime()
         var workingBitmap: Bitmap? = null
         var scaledBitmap: Bitmap? = null
 
         try {
-            // 1. Optional region crop in memory (never writes to disk)
             val offsetX: Int
             val offsetY: Int
             workingBitmap = if (cropRectInScreenCoords != null) {
@@ -115,7 +118,7 @@ class OcrAndTranslationPipeline(
                 rawBitmap
             }
 
-            // 2. Downscale ultra-high-res screens (max 1280px longest edge) for <2s target latency
+            // Downscale ultra-high-res captures (max 1280px longest edge) for <2s target latency
             val maxDim = 1280
             val longest = max(workingBitmap.width, workingBitmap.height)
             val scale = if (longest > maxDim) maxDim.toFloat() / longest.toFloat() else 1f
@@ -133,19 +136,18 @@ class OcrAndTranslationPipeline(
 
             val invScale = 1f / scale
 
-            // 3. On-device OCR
             val recognizer = getRecognizer(settings.ocrScript)
             val visionImage = InputImage.fromBitmap(ocrBitmap, 0)
             val visionText: Text = recognizer.process(visionImage).awaitResult()
 
+            val minChars = settings.minTextLength.coerceAtLeast(1)
             val rawBlocks = visionText.textBlocks
                 .mapNotNull { block ->
                     val text = block.text.trim()
                     val box = block.boundingBox ?: return@mapNotNull null
-                    if (text.length < 2 || box.width() < 8 || box.height() < 8) {
+                    if (text.length < minChars || box.width() < 8 || box.height() < 8) {
                         return@mapNotNull null
                     }
-                    // Map OCR coordinates back to physical screen coordinates
                     val screenRect = Rect(
                         (box.left * invScale).roundToInt() + offsetX,
                         (box.top * invScale).roundToInt() + offsetY,
@@ -161,10 +163,11 @@ class OcrAndTranslationPipeline(
                         ?.times(invScale)
                         ?: screenRect.height().toFloat()
 
-                    val (bgColor, fgColor) = sampleAdaptiveColors(
+                    val (bgColor, fgColor) = resolveBlockColors(
                         bitmap = ocrBitmap,
                         ocrBox = box,
-                        adaptive = settings.adaptiveContrast
+                        settings = settings,
+                        isDarkTheme = isDarkTheme
                     )
 
                     ExtractedBlock(
@@ -182,7 +185,6 @@ class OcrAndTranslationPipeline(
                 return@withContext PipelineResult(emptyList(), elapsed, null, "ML Kit")
             }
 
-            // 4. Language Detection (source = auto)
             val targetMlKit = TranslateLanguage.fromLanguageTag(settings.targetLanguageCode)
                 ?: TranslateLanguage.VIETNAMESE
 
@@ -200,19 +202,18 @@ class OcrAndTranslationPipeline(
                     List(rawBlocks.size) { settings.sourceLanguageCode }
                 }
 
-                // 5. Translate blocks concurrently
-                val results = rawBlocks.mapIndexed { index, block ->
+                rawBlocks.mapIndexed { index, block ->
                     async {
                         val srcCode = detectedPerBlock[index]
+                        val scaledSize = block.estimatedLineHeightPx * 0.78f * settings.overlayFontSizeScale
                         if (srcCode.equals(settings.targetLanguageCode, ignoreCase = true)) {
-                            // Already in target language
                             return@async TranslatedBlock(
                                 id = "blk_$index",
                                 originalText = block.text,
                                 translatedText = block.text,
                                 boundingBox = block.screenRect,
                                 tiltDegrees = block.tiltDegrees,
-                                estimatedTextSizePx = block.estimatedLineHeightPx * 0.78f,
+                                estimatedTextSizePx = scaledSize,
                                 backgroundColorArgb = block.bgColorArgb,
                                 textColorArgb = block.fgColorArgb,
                                 detectedLanguageCode = srcCode,
@@ -234,7 +235,7 @@ class OcrAndTranslationPipeline(
                             translatedText = translated,
                             boundingBox = block.screenRect,
                             tiltDegrees = block.tiltDegrees,
-                            estimatedTextSizePx = block.estimatedLineHeightPx * 0.78f,
+                            estimatedTextSizePx = scaledSize,
                             backgroundColorArgb = block.bgColorArgb,
                             textColorArgb = block.fgColorArgb,
                             detectedLanguageCode = srcCode,
@@ -242,8 +243,6 @@ class OcrAndTranslationPipeline(
                         )
                     }
                 }.awaitAll()
-
-                results
             }
 
             val dominantSource = resolvedBlocks
@@ -256,12 +255,19 @@ class OcrAndTranslationPipeline(
                 ?: "ML Kit Offline"
 
             val elapsed = SystemClock.elapsedRealtime() - startMs
+            errorLog.info(
+                "Pipeline",
+                "OCR+Translate ${resolvedBlocks.size} blocks in ${elapsed}ms ($primaryEngine)"
+            )
             return@withContext PipelineResult(
                 blocks = resolvedBlocks,
                 latencyMs = elapsed,
                 detectedSourceLang = dominantSource,
                 engineLabel = primaryEngine
             )
+        } catch (t: Throwable) {
+            errorLog.error("Pipeline", "Failed OCR/translation", t)
+            throw t
         } finally {
             if (scaledBitmap != null && scaledBitmap !== workingBitmap && !scaledBitmap.isRecycled) {
                 scaledBitmap.recycle()
@@ -291,10 +297,9 @@ class OcrAndTranslationPipeline(
                 val offline = tryMlKitTranslate(text, srcMlKit, targetMlKit)
                 if (offline != null) return offline to "ML Kit Offline"
             }
-            return text to "Chưa có API Key"
+            return text to "API Key missing"
         }
 
-        // ON_DEVICE_FIRST or ON_DEVICE_ONLY
         if (srcMlKit != null) {
             val offline = tryMlKitTranslate(text, srcMlKit, targetMlKit)
             if (offline != null) return offline to "ML Kit Offline"
@@ -305,7 +310,7 @@ class OcrAndTranslationPipeline(
             if (online != null) return online to "Google API Fallback"
         }
 
-        return text to "Thiếu gói ngoại tuyến"
+        return text to "Missing offline pack"
     }
 
     private suspend fun tryMlKitTranslate(
@@ -327,6 +332,8 @@ class OcrAndTranslationPipeline(
                 translator.downloadModelIfNeeded(conditions).awaitResult()
             }
             translator.translate(text).awaitResult()
+        }.onFailure { err ->
+            errorLog.warn("MLKitTranslate", "On-device translate $srcMlKit->$targetMlKit failed: ${err.localizedMessage}")
         }.getOrNull()
     }
 
@@ -342,6 +349,8 @@ class OcrAndTranslationPipeline(
                 sourceLang = sourceCode,
                 targetLang = targetCode
             ).firstOrNull()?.translatedText
+        }.onFailure { err ->
+            errorLog.warn("GoogleTranslateAPI", "API fallback failed: ${err.localizedMessage}")
         }.getOrNull()
     }
 
@@ -360,23 +369,36 @@ class OcrAndTranslationPipeline(
         val dy = (p1.y - p0.y).toDouble()
         if (dx == 0.0 && dy == 0.0) return 0f
         val angle = Math.toDegrees(atan2(dy, dx)).toFloat()
-        return if (kotlin.math.abs(angle) < 1.8f) 0f else angle.coerceIn(-25f, 25f)
+        return if (abs(angle) < 1.8f) 0f else angle.coerceIn(-25f, 25f)
     }
 
-    private fun sampleAdaptiveColors(
+    private fun resolveBlockColors(
         bitmap: Bitmap,
         ocrBox: Rect,
-        adaptive: Boolean
+        settings: AppSettings,
+        isDarkTheme: Boolean
     ): Pair<Int, Int> {
-        if (!adaptive) {
-            return Color.rgb(15, 23, 42) to Color.WHITE
+        val preset = settings.overlayColorPreset
+        if (preset != OverlayColorPreset.AUTO_THEME &&
+            preset.fixedBgArgb != null &&
+            preset.fixedFgArgb != null
+        ) {
+            return preset.fixedBgArgb to preset.fixedFgArgb
         }
+
+        if (!settings.adaptiveContrast) {
+            return if (isDarkTheme) {
+                (if (settings.amoledBlack) Color.BLACK else Color.rgb(18, 22, 32)) to Color.rgb(241, 245, 249)
+            } else {
+                Color.rgb(248, 250, 252) to Color.rgb(15, 23, 42)
+            }
+        }
+
         val safeLeft = ocrBox.left.coerceIn(0, bitmap.width - 1)
         val safeRight = ocrBox.right.coerceIn(safeLeft, bitmap.width - 1)
         val safeTop = ocrBox.top.coerceIn(0, bitmap.height - 1)
         val safeBottom = ocrBox.bottom.coerceIn(safeTop, bitmap.height - 1)
 
-        // Sample 9 points around & inside box edge to measure background luminance
         val sampleXs = listOf(safeLeft, (safeLeft + safeRight) / 2, safeRight)
         val sampleYs = listOf(safeTop, (safeTop + safeBottom) / 2, safeBottom)
         var sumR = 0
@@ -397,11 +419,11 @@ class OcrAndTranslationPipeline(
         val avgB = sumB / max(1, count)
         val luminance = (0.299 * avgR + 0.587 * avgG + 0.114 * avgB)
 
-        // Choose a high-contrast backdrop close to the underlying surface tone
         return if (luminance > 140.0) {
-            Color.rgb(248, 250, 252) to Color.rgb(15, 23, 42)
+            Color.rgb(250, 251, 253) to Color.rgb(18, 24, 38)
         } else {
-            Color.rgb(15, 23, 42) to Color.rgb(248, 250, 252)
+            val darkBg = if (settings.amoledBlack) Color.BLACK else Color.rgb(18, 22, 32)
+            darkBg to Color.rgb(245, 247, 250)
         }
     }
 

@@ -1,8 +1,11 @@
 package com.example.service
 
+import android.app.AppOpsManager
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,14 +14,21 @@ import android.content.pm.ServiceInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ScreenTransApp
+import com.example.data.local.HistoryRepository
+import com.example.data.log.ErrorLogRepository
+import com.example.data.model.AppSettings
 import com.example.data.model.TranslationMode
 import com.example.data.model.TranslationSessionState
+import com.example.data.settings.SettingsRepository
+import com.example.data.translate.OcrAndTranslationPipeline
+import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,19 +36,24 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 
+@AndroidEntryPoint
 class ScreenTranslateService : Service() {
 
-    private val app by lazy { application as ScreenTransApp }
-    private val settingsRepo by lazy { app.container.settingsRepository }
-    private val pipeline by lazy { app.container.ocrAndTranslationPipeline }
-    private val stateHolder by lazy { app.container.serviceStateHolder }
+    @Inject lateinit var settingsRepo: SettingsRepository
+    @Inject lateinit var pipeline: OcrAndTranslationPipeline
+    @Inject lateinit var historyRepo: HistoryRepository
+    @Inject lateinit var errorLog: ErrorLogRepository
+    @Inject lateinit var stateHolder: ServiceStateHolder
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var continuousJob: Job? = null
     private var singleCaptureJob: Job? = null
+    private var settingsObserverJob: Job? = null
 
     private lateinit var captureEngine: ScreenCaptureEngine
     private lateinit var overlayController: OverlayWindowController
@@ -49,6 +64,7 @@ class ScreenTranslateService : Service() {
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                errorLog.info("Service", "Screen turned off -> releasing continuous projection")
                 stopContinuousAndReleaseProjection()
             }
         }
@@ -69,6 +85,7 @@ class ScreenTranslateService : Service() {
             context = this,
             onBubblePrimaryTap = { handleBubblePrimaryTap() },
             onModeSelected = { selectedMode -> handleModeChangeFromBubble(selectedMode) },
+            onTogglePause = { togglePauseOrContinuous() },
             onClearTranslations = { clearTranslationOverlay() },
             onOpenApp = { openMainApp() },
             onRegionConfirmed = { cropRect -> handleRegionSelected(cropRect) },
@@ -81,6 +98,12 @@ class ScreenTranslateService : Service() {
                 }
             }
         )
+
+        settingsObserverJob = serviceScope.launch {
+            settingsRepo.settingsFlow.collectLatest { settings ->
+                overlayController.applySettings(settings)
+            }
+        }
 
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -108,6 +131,7 @@ class ScreenTranslateService : Service() {
                 if (resultCode != Int.MIN_VALUE && data != null) {
                     handleProjectionConsentGranted(resultCode, data)
                 } else {
+                    errorLog.error("Service", "Missing MediaProjection token from permission activity")
                     stateHolder.setState(
                         TranslationSessionState.ERROR,
                         "Không nhận được token MediaProjection hợp lệ."
@@ -117,6 +141,7 @@ class ScreenTranslateService : Service() {
 
             ACTION_PROJECTION_DENIED -> {
                 stateHolder.pendingCropRect = null
+                errorLog.warn("Service", "User denied per-session MediaProjection consent")
                 stateHolder.setState(
                     TranslationSessionState.ERROR,
                     "Bạn đã hủy quyền chụp màn hình cho phiên này."
@@ -124,7 +149,8 @@ class ScreenTranslateService : Service() {
                 overlayController.updateBubbleState(
                     TranslationSessionState.ERROR,
                     stateHolder.snapshot.value.mode,
-                    stateHolder.snapshot.value.blockCount
+                    stateHolder.snapshot.value.blockCount,
+                    false
                 )
             }
         }
@@ -133,6 +159,7 @@ class ScreenTranslateService : Service() {
 
     private fun startBubbleOverlay() {
         if (!Settings.canDrawOverlays(this)) {
+            errorLog.warn("Service", "Overlay permission missing")
             stateHolder.setState(
                 TranslationSessionState.ERROR,
                 "Thiếu quyền hiển thị trên ứng dụng khác."
@@ -144,11 +171,13 @@ class ScreenTranslateService : Service() {
         stateHolder.setBubbleRunning(true)
         serviceScope.launch {
             val settings = settingsRepo.currentSettings()
+            overlayController.applySettings(settings)
             stateHolder.setMode(settings.translationMode)
             overlayController.updateBubbleState(
                 stateHolder.snapshot.value.state,
                 settings.translationMode,
-                stateHolder.snapshot.value.blockCount
+                stateHolder.snapshot.value.blockCount,
+                stateHolder.snapshot.value.isPaused
             )
         }
     }
@@ -173,7 +202,7 @@ class ScreenTranslateService : Service() {
 
                 TranslationMode.CONTINUOUS -> {
                     if (continuousJob?.isActive == true) {
-                        stopContinuousAndReleaseProjection()
+                        pauseContinuousSession()
                     } else {
                         stateHolder.pendingCropRect = null
                         startOrReuseProjectionForCapture(TranslationMode.CONTINUOUS)
@@ -181,6 +210,31 @@ class ScreenTranslateService : Service() {
                 }
             }
         }
+    }
+
+    private fun togglePauseOrContinuous() {
+        serviceScope.launch {
+            val currentMode = settingsRepo.currentSettings().translationMode
+            if (currentMode == TranslationMode.CONTINUOUS && continuousJob?.isActive == true) {
+                pauseContinuousSession()
+            } else {
+                settingsRepo.setTranslationMode(TranslationMode.CONTINUOUS)
+                stateHolder.setMode(TranslationMode.CONTINUOUS)
+                startOrReuseProjectionForCapture(TranslationMode.CONTINUOUS)
+            }
+        }
+    }
+
+    private fun pauseContinuousSession() {
+        continuousJob?.cancel()
+        continuousJob = null
+        stateHolder.setPaused(true)
+        overlayController.updateBubbleState(
+            TranslationSessionState.PAUSED,
+            TranslationMode.CONTINUOUS,
+            stateHolder.snapshot.value.blockCount,
+            true
+        )
     }
 
     private fun handleModeChangeFromBubble(mode: TranslationMode) {
@@ -193,7 +247,8 @@ class ScreenTranslateService : Service() {
             overlayController.updateBubbleState(
                 stateHolder.snapshot.value.state,
                 mode,
-                stateHolder.snapshot.value.blockCount
+                stateHolder.snapshot.value.blockCount,
+                false
             )
             handleBubblePrimaryTap()
         }
@@ -212,12 +267,12 @@ class ScreenTranslateService : Service() {
                 launchSingleCapture(stateHolder.pendingCropRect)
             }
         } else {
-            // Android 14/15 requires explicit per-session MediaProjection consent
             stateHolder.setState(TranslationSessionState.REQUESTING_PERMISSION)
             overlayController.updateBubbleState(
                 TranslationSessionState.REQUESTING_PERMISSION,
                 mode,
-                stateHolder.snapshot.value.blockCount
+                stateHolder.snapshot.value.blockCount,
+                false
             )
             val permIntent = Intent(this, ProjectionPermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -227,14 +282,13 @@ class ScreenTranslateService : Service() {
     }
 
     private fun handleProjectionConsentGranted(resultCode: Int, data: Intent) {
-        // Android 15 rule: call startForeground with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        // ONLY AFTER user consent is granted and BEFORE calling getMediaProjection().
         promoteToMediaProjectionForeground(stateHolder.snapshot.value.mode)
 
         val started = captureEngine.startProjection(resultCode, data)
         if (!started) {
             demoteForegroundProjection()
             stateHolder.setHasActiveProjection(false)
+            errorLog.error("Service", "getMediaProjection returned null")
             stateHolder.setState(
                 TranslationSessionState.ERROR,
                 "Không thể khởi tạo MediaProjection."
@@ -264,14 +318,24 @@ class ScreenTranslateService : Service() {
         singleCaptureJob = serviceScope.launch {
             try {
                 val settings = settingsRepo.currentSettings()
+                if (isForegroundAppExcluded(settings)) {
+                    overlayController.removeTranslationOverlay()
+                    stateHolder.setState(
+                        TranslationSessionState.PAUSED,
+                        "Ứng dụng hiện tại nằm trong danh sách loại trừ riêng tư."
+                    )
+                    releaseSingleShotProjection()
+                    return@launch
+                }
+
                 stateHolder.setState(TranslationSessionState.CAPTURING)
                 overlayController.updateBubbleState(
                     TranslationSessionState.CAPTURING,
                     settings.translationMode,
-                    stateHolder.snapshot.value.blockCount
+                    stateHolder.snapshot.value.blockCount,
+                    false
                 )
 
-                // Hide our own overlays briefly so OCR never reads our own UI
                 overlayController.setTranslationOverlayTemporarilyHidden(true)
                 overlayController.setBubbleTemporarilyHidden(true)
                 delay(45L)
@@ -281,6 +345,7 @@ class ScreenTranslateService : Service() {
 
                 if (bitmap == null) {
                     overlayController.setTranslationOverlayTemporarilyHidden(false)
+                    errorLog.warn("Capture", "captureSingleBitmap timed out or returned null")
                     stateHolder.setState(
                         TranslationSessionState.ERROR,
                         "Không chụp được khung hình. Hãy thử lại."
@@ -292,6 +357,7 @@ class ScreenTranslateService : Service() {
                 if (captureEngine.isLikelySecureBlackFrame(bitmap)) {
                     bitmap.recycle()
                     overlayController.removeTranslationOverlay()
+                    errorLog.warn("Capture", "Detected black frame (FLAG_SECURE protected app)")
                     stateHolder.setState(
                         TranslationSessionState.ERROR,
                         "Ứng dụng hiện tại bật FLAG_SECURE (chặn chụp màn hình)."
@@ -299,7 +365,8 @@ class ScreenTranslateService : Service() {
                     overlayController.updateBubbleState(
                         TranslationSessionState.ERROR,
                         settings.translationMode,
-                        0
+                        0,
+                        false
                     )
                     releaseSingleShotProjection()
                     return@launch
@@ -309,28 +376,35 @@ class ScreenTranslateService : Service() {
                 overlayController.updateBubbleState(
                     TranslationSessionState.TRANSLATING,
                     settings.translationMode,
-                    stateHolder.snapshot.value.blockCount
+                    stateHolder.snapshot.value.blockCount,
+                    false
                 )
 
-                val result = pipeline.processBitmap(bitmap, cropRect, settings)
+                val isDark = overlayController.isDarkThemeResolved(settings)
+                val result = pipeline.processBitmap(bitmap, cropRect, settings, isDark)
                 stateHolder.updateResult(
                     blocks = result.blocks,
                     latencyMs = result.latencyMs,
                     detectedSourceLang = result.detectedSourceLang,
                     engineLabel = result.engineLabel
                 )
-                overlayController.updateTranslations(result.blocks, settings.overlayOpacity)
+                overlayController.updateTranslations(result.blocks, settings)
                 overlayController.updateBubbleState(
                     stateHolder.snapshot.value.state,
                     settings.translationMode,
-                    result.blocks.size
+                    result.blocks.size,
+                    false
                 )
 
-                // Release MediaProjection right after single-shot capture for Android 15 privacy & battery
+                if (settings.saveHistoryEnabled && result.blocks.isNotEmpty()) {
+                    historyRepo.saveBlocks(result.blocks, settings.targetLanguageCode)
+                }
+
                 releaseSingleShotProjection()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                errorLog.error("Service", "Single capture failed", t)
                 overlayController.setBubbleTemporarilyHidden(false)
                 overlayController.setTranslationOverlayTemporarilyHidden(false)
                 stateHolder.setState(
@@ -345,6 +419,7 @@ class ScreenTranslateService : Service() {
     private fun launchContinuousLoop() {
         continuousJob?.cancel()
         captureEngine.resetFrameDiffCache()
+        stateHolder.setPaused(false)
 
         continuousJob = serviceScope.launch {
             while (isActive && captureEngine.isProjectionActive) {
@@ -352,6 +427,19 @@ class ScreenTranslateService : Service() {
                 if (settings.translationMode != TranslationMode.CONTINUOUS) break
 
                 try {
+                    if (isForegroundAppExcluded(settings)) {
+                        overlayController.removeTranslationOverlay()
+                        stateHolder.setState(TranslationSessionState.PAUSED)
+                        overlayController.updateBubbleState(
+                            TranslationSessionState.PAUSED,
+                            TranslationMode.CONTINUOUS,
+                            0,
+                            true
+                        )
+                        delay(settings.continuousIntervalMs)
+                        continue
+                    }
+
                     overlayController.setTranslationOverlayTemporarilyHidden(true)
                     overlayController.setBubbleTemporarilyHidden(true)
                     delay(40L)
@@ -363,6 +451,7 @@ class ScreenTranslateService : Service() {
                         if (captureEngine.isLikelySecureBlackFrame(bitmap)) {
                             bitmap.recycle()
                             overlayController.removeTranslationOverlay()
+                            errorLog.warn("Capture", "Continuous frame black (FLAG_SECURE)")
                             stateHolder.setState(
                                 TranslationSessionState.ERROR,
                                 "App đang bật FLAG_SECURE chặn chụp màn hình."
@@ -378,21 +467,27 @@ class ScreenTranslateService : Service() {
                             overlayController.updateBubbleState(
                                 TranslationSessionState.TRANSLATING,
                                 TranslationMode.CONTINUOUS,
-                                stateHolder.snapshot.value.blockCount
+                                stateHolder.snapshot.value.blockCount,
+                                false
                             )
-                            val result = pipeline.processBitmap(bitmap, null, settings)
+                            val isDark = overlayController.isDarkThemeResolved(settings)
+                            val result = pipeline.processBitmap(bitmap, null, settings, isDark)
                             stateHolder.updateResult(
                                 blocks = result.blocks,
                                 latencyMs = result.latencyMs,
                                 detectedSourceLang = result.detectedSourceLang,
                                 engineLabel = result.engineLabel
                             )
-                            overlayController.updateTranslations(result.blocks, settings.overlayOpacity)
+                            overlayController.updateTranslations(result.blocks, settings)
                             overlayController.updateBubbleState(
                                 stateHolder.snapshot.value.state,
                                 TranslationMode.CONTINUOUS,
-                                result.blocks.size
+                                result.blocks.size,
+                                false
                             )
+                            if (settings.saveHistoryEnabled && result.blocks.isNotEmpty()) {
+                                historyRepo.saveBlocks(result.blocks, settings.targetLanguageCode)
+                            }
                         }
                     } else {
                         overlayController.setTranslationOverlayTemporarilyHidden(false)
@@ -400,6 +495,7 @@ class ScreenTranslateService : Service() {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
+                    errorLog.error("Service", "Continuous capture error", t)
                     overlayController.setBubbleTemporarilyHidden(false)
                     overlayController.setTranslationOverlayTemporarilyHidden(false)
                     stateHolder.setState(
@@ -411,6 +507,46 @@ class ScreenTranslateService : Service() {
                 delay(settings.continuousIntervalMs)
             }
         }
+    }
+
+    private fun isForegroundAppExcluded(settings: AppSettings): Boolean {
+        val excluded = settings.excludedPackages
+        if (excluded.isEmpty()) return false
+        if (!hasUsageStatsPermission()) return false
+
+        return runCatching {
+            val usm = getSystemService(UsageStatsManager::class.java) ?: return false
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(now - 10_000L, now)
+            val event = UsageEvents.Event()
+            var latestPkg: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    latestPkg = event.packageName
+                }
+            }
+            latestPkg != null && excluded.contains(latestPkg)
+        }.getOrDefault(false)
+    }
+
+    private fun hasUsageStatsPermission(): Boolean {
+        val appOps = getSystemService(AppOpsManager::class.java) ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
     }
 
     private fun releaseSingleShotProjection() {
@@ -426,11 +562,13 @@ class ScreenTranslateService : Service() {
         singleCaptureJob = null
         captureEngine.stopProjection()
         stateHolder.setHasActiveProjection(false)
+        stateHolder.setPaused(false)
         demoteForegroundProjection()
         overlayController.updateBubbleState(
             TranslationSessionState.IDLE,
             stateHolder.snapshot.value.mode,
-            stateHolder.snapshot.value.blockCount
+            stateHolder.snapshot.value.blockCount,
+            false
         )
     }
 
@@ -445,7 +583,8 @@ class ScreenTranslateService : Service() {
         overlayController.updateBubbleState(
             stateHolder.snapshot.value.state,
             stateHolder.snapshot.value.mode,
-            stateHolder.snapshot.value.blockCount
+            stateHolder.snapshot.value.blockCount,
+            false
         )
     }
 
@@ -455,7 +594,8 @@ class ScreenTranslateService : Service() {
         overlayController.updateBubbleState(
             TranslationSessionState.IDLE,
             stateHolder.snapshot.value.mode,
-            0
+            0,
+            stateHolder.snapshot.value.isPaused
         )
     }
 
@@ -543,6 +683,7 @@ class ScreenTranslateService : Service() {
             runCatching { unregisterReceiver(screenOffReceiver) }
             screenOffReceiverRegistered = false
         }
+        settingsObserverJob?.cancel()
         continuousJob?.cancel()
         singleCaptureJob?.cancel()
         serviceScope.cancel()

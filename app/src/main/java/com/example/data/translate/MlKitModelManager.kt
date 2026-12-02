@@ -15,11 +15,12 @@ class MlKitModelManager {
 
     private val modelManager: RemoteModelManager by lazy { RemoteModelManager.getInstance() }
 
-    private val _modelsState = MutableStateFlow<List<LanguageModelStatus>>(
+    private val _modelsState = MutableStateFlow(
         SupportedLanguages.offlinePackOptions.map { lang ->
             LanguageModelStatus(
                 languageCode = lang.code,
                 displayNameVi = lang.displayNameVi,
+                displayNameEn = lang.displayNameEn,
                 nativeLabel = lang.nativeLabel,
                 isDownloaded = false
             )
@@ -71,7 +72,7 @@ class MlKitModelManager {
                     if (it.languageCode == languageCode) {
                         it.copy(
                             isDownloading = false,
-                            errorMessage = err.localizedMessage ?: "Không thể tải gói ngôn ngữ"
+                            errorMessage = err.localizedMessage ?: "Download failed"
                         )
                     } else it
                 }
@@ -96,7 +97,7 @@ class MlKitModelManager {
             _modelsState.update { list ->
                 list.map {
                     if (it.languageCode == languageCode) {
-                        it.copy(errorMessage = err.localizedMessage ?: "Không thể xóa gói ngôn ngữ")
+                        it.copy(errorMessage = err.localizedMessage ?: "Delete failed")
                     } else it
                 }
             }
